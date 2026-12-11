@@ -58,40 +58,59 @@ def test_build_macro():
 
 def make_raw_sec():
     """
-    Builds a small fake set of raw SEC rows for one bank in 2020:
-    Q1-Q3 from 10-Qs, Q1 reported again in a later filing with a
-    different value, a six-month year-to-date value, an 8-K row, and the
-    full-year 10-K total.
+    Builds a small fake set of raw SEC rows for one bank:
+
+    2020: Q1-Q3 from 10-Qs, but Q1 is later restated from 10 to 12 (as
+    banks do after an accounting change). The Q3 10-Q gives a nine-month
+    total of 62 (12 + 20 + 30, on the restated basis) and the 10-K gives a
+    full year of 100. There is also a six-month value and an 8-K row,
+    which must be dropped.
+
+    2021: Q1-Q3 and the full year, but no nine-month total.
     """
+    nii = "InterestIncomeExpenseNet"
     rows = [
-        ["X", "InterestIncomeExpenseNet", "2020-01-01", "2020-03-31", 10,
-         2020, "Q1", "10-Q", "2020-05-01"],
-        ["X", "InterestIncomeExpenseNet", "2020-01-01", "2020-03-31", 99,
-         2021, "Q1", "10-Q", "2021-05-01"],
-        ["X", "InterestIncomeExpenseNet", "2020-04-01", "2020-06-30", 20,
-         2020, "Q2", "10-Q", "2020-08-01"],
-        ["X", "InterestIncomeExpenseNet", "2020-01-01", "2020-06-30", 30,
-         2020, "Q2", "10-Q", "2020-08-01"],
-        ["X", "InterestIncomeExpenseNet", "2020-07-01", "2020-09-30", 30,
-         2020, "Q3", "10-Q", "2020-11-01"],
-        ["X", "InterestIncomeExpenseNet", "2020-07-01", "2020-09-30", 77,
-         2020, "Q3", "8-K", "2020-10-15"],
-        ["X", "InterestIncomeExpenseNet", "2020-01-01", "2020-12-31", 100,
-         2020, "FY", "10-K", "2021-02-20"],
+        ["X", nii, "2020-01-01", "2020-03-31", 10, 2020, "Q1", "10-Q",
+         "2020-05-01"],
+        ["X", nii, "2020-01-01", "2020-03-31", 12, 2021, "Q1", "10-Q",
+         "2021-05-01"],
+        ["X", nii, "2020-04-01", "2020-06-30", 20, 2020, "Q2", "10-Q",
+         "2020-08-01"],
+        ["X", nii, "2020-01-01", "2020-06-30", 30, 2020, "Q2", "10-Q",
+         "2020-08-01"],
+        ["X", nii, "2020-07-01", "2020-09-30", 30, 2020, "Q3", "10-Q",
+         "2020-11-01"],
+        ["X", nii, "2020-01-01", "2020-09-30", 62, 2020, "Q3", "10-Q",
+         "2020-11-01"],
+        ["X", nii, "2020-07-01", "2020-09-30", 77, 2020, "Q3", "8-K",
+         "2020-10-15"],
+        ["X", nii, "2020-01-01", "2020-12-31", 100, 2020, "FY", "10-K",
+         "2021-02-20"],
+        ["X", nii, "2021-01-01", "2021-03-31", 10, 2021, "Q1", "10-Q",
+         "2021-05-01"],
+        ["X", nii, "2021-04-01", "2021-06-30", 20, 2021, "Q2", "10-Q",
+         "2021-08-01"],
+        ["X", nii, "2021-07-01", "2021-09-30", 30, 2021, "Q3", "10-Q",
+         "2021-11-01"],
+        ["X", nii, "2021-01-01", "2021-12-31", 100, 2021, "FY", "10-K",
+         "2022-02-20"],
     ]
     return pd.DataFrame(rows, columns=download_data.RAW_COLUMNS)
 
 
 def test_clean_nii():
     """
-    Cleaning should keep the first-filed Q1 value (10, not 99), drop the
-    six-month and 8-K rows, and compute Q4 = 100 - (10 + 20 + 30) = 40.
+    Cleaning should keep the restated Q1 value (12, not 10), drop the
+    six-month and 8-K rows, compute 2020 Q4 from the nine-month total
+    (100 - 62 = 38), and compute 2021 Q4 from the three quarters when there
+    is no nine-month total (100 - (10 + 20 + 30) = 40).
     """
     clean = download_data.clean_nii(make_raw_sec())
     assert list(clean["quarter"]) == ["2020Q1", "2020Q2", "2020Q3",
-                                      "2020Q4"]
-    assert list(clean["nii"]) == [10, 20, 30, 40]
-    assert list(clean["source"]) == ["reported"] * 3 + ["derived_q4"]
+                                      "2020Q4", "2021Q1", "2021Q2",
+                                      "2021Q3", "2021Q4"]
+    assert list(clean["nii"]) == [12, 20, 30, 38, 10, 20, 30, 40]
+    assert list(clean["source"]) == (["reported"] * 3 + ["derived_q4"]) * 2
 
 
 def test_extract_nii_rows():
@@ -156,6 +175,24 @@ def test_overview_and_summary():
     assert close(summary["std"], math.sqrt(2.5))
 
 
+def test_quarter_change():
+    """
+    Growth is only computed between back-to-back quarters of the same
+    bank. 2008Q3 -> 2009Q1 skips 2008Q4, so it is missing instead of a
+    fake one-quarter jump, and a new bank starts with a missing value.
+    """
+    df = pd.DataFrame({"bank": ["A", "A", "A", "B"],
+                       "quarter": ["2008Q2", "2008Q3", "2009Q1", "2008Q3"],
+                       "nii": [100.0, 110.0, 200.0, 50.0]})
+    growth = eda.quarter_change(df, "nii", percent=True)
+    assert math.isnan(growth[0])
+    assert close(growth[1], 10.0)
+    assert math.isnan(growth[2])
+    assert math.isnan(growth[3])
+    change = eda.quarter_change(df, "nii")
+    assert close(change[1], 10.0)
+
+
 def main():
     test_clean_fred_csv()
     test_build_macro()
@@ -164,6 +201,7 @@ def main():
     test_period_returns()
     test_label_months()
     test_overview_and_summary()
+    test_quarter_change()
     print("All tests passed!")
 
 

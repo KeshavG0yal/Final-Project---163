@@ -1,8 +1,8 @@
 pandas
-requests
-yfinance
+numpy
 scipy
 matplotlib
 seaborn
-reportlab
+requests
+yfinance
 flake8

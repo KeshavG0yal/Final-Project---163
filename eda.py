@@ -117,8 +117,35 @@ def join_nii_rates(bank_nii, macro, prices):
     df = df.merge(excess, on=["quarter", "bank"], how="left")
     df = df.sort_values(["bank", "quarter"]).reset_index(drop=True)
     df["nii_billions"] = df["nii"] / 1e9
-    df["nii_growth"] = df.groupby("bank")["nii"].pct_change() * 100
+    df["nii_growth"] = quarter_change(df, "nii", percent=True)
     return df
+
+
+def quarter_number(quarter):
+    """
+    Turns a quarter label like '2009Q1' into a count of quarters
+    (year * 4 + quarter), so back-to-back quarters differ by exactly 1.
+    """
+    period = pd.Period(quarter, freq="Q")
+    return period.year * 4 + period.quarter
+
+
+def quarter_change(df, column, percent=False):
+    """
+    Takes a DataFrame with 'bank' and 'quarter' columns, sorted by bank and
+    quarter, and returns each row's change in column from the same bank's
+    previous quarter (percent change if percent is True). The change is
+    missing when the previous quarter is not in the data, so a gap (such as
+    the missing Q4 2008) is never treated as a one-quarter change.
+    """
+    number = df["quarter"].map(quarter_number)
+    previous_number = number.groupby(df["bank"]).shift(1)
+    previous_value = df[column].groupby(df["bank"]).shift(1)
+    if percent:
+        change = (df[column] / previous_value - 1) * 100
+    else:
+        change = df[column] - previous_value
+    return change.where(number - previous_number == 1)
 
 
 def overview(df):

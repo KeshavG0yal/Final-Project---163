@@ -140,12 +140,16 @@ def clean_nii(raw):
 
     Steps:
       1. Keep only 10-Q and 10-K filings with a start and end date.
-      2. The same period is often reported in several filings (again as
-         a comparison number in later reports). Keep one row per period:
-         the preferred tag, and the earliest filing.
+      2. The same period is often reported in several filings, and banks
+         sometimes restate earlier quarters (for example after an
+         accounting change). Keep one row per period: the preferred tag,
+         and the most recently filed (restated) value, so that all
+         quarters of a year are measured the same way.
       3. Keep rows covering about 3 months (quarterly values).
       4. 10-K filings only give a full-year total, so compute
-         Q4 = full year - (Q1 + Q2 + Q3) when all three are present.
+         Q4 = full year - nine-month year-to-date total. The nine-month
+         total comes from the Q3 10-Q, so both numbers use the same
+         accounting. If it is missing, use Q4 = full year - (Q1 + Q2 + Q3).
     """
     df = raw[raw["form"].isin(KEEP_FORMS)].dropna(subset=["start", "end"])
     df = df.copy()
@@ -154,10 +158,12 @@ def clean_nii(raw):
     df["filed"] = pd.to_datetime(df["filed"])
     df["days"] = (df["end"] - df["start"]).dt.days
     df["tag_rank"] = df["tag"].map({t: i for i, t in enumerate(NII_TAGS)})
-    df = df.sort_values(["bank", "tag_rank", "filed"])
+    df = df.sort_values(["bank", "tag_rank", "filed"],
+                        ascending=[True, True, False])
     df = df.drop_duplicates(["bank", "start", "end"], keep="first")
 
     quarters = df[(df["days"] >= 80) & (df["days"] <= 100)]
+    nine_month = df[(df["days"] >= 260) & (df["days"] <= 280)]
     annual = df[(df["days"] >= 350) & (df["days"] <= 380)]
 
     rows = []
@@ -170,10 +176,19 @@ def clean_nii(raw):
         in_year = same_bank[(same_bank["start"] >= year["start"])
                             & (same_bank["end"] < year["end"])]
         has_q4 = (same_bank["end"] == year["end"]).any()
-        if len(in_year) == 3 and not has_q4:
-            rows.append({"bank": year["bank"], "quarter_end": year["end"],
-                         "nii": year["val"] - in_year["val"].sum(),
-                         "source": "derived_q4", "tag": year["tag"]})
+        ytd = nine_month[(nine_month["bank"] == year["bank"])
+                         & (nine_month["start"] == year["start"])]
+        if has_q4:
+            continue
+        if len(ytd) > 0:
+            q4 = year["val"] - ytd["val"].iloc[0]
+        elif len(in_year) == 3:
+            q4 = year["val"] - in_year["val"].sum()
+        else:
+            continue
+        rows.append({"bank": year["bank"], "quarter_end": year["end"],
+                     "nii": q4, "source": "derived_q4",
+                     "tag": year["tag"]})
 
     result = pd.DataFrame(rows, columns=["bank", "quarter_end", "nii",
                                          "source", "tag"])
